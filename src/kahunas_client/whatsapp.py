@@ -23,7 +23,7 @@ from .jsonutil import as_dict
 
 logger = logging.getLogger(__name__)
 
-_GRAPH_API = "https://graph.facebook.com/v21.0"
+_GRAPH_API = "https://graph.facebook.com/v26.0"
 
 # Chars to strip when normalising a phone number
 _STRIP_RE = re.compile(r"[\s\-\(\)\.]+")
@@ -42,7 +42,7 @@ class WhatsAppConfig:
         access_token: str = "",
         phone_number_id: str = "",
         default_country_code: str = "44",
-        api_version: str = "v21.0",
+        api_version: str = "v26.0",
     ) -> None:
         """Store WhatsApp Business API settings.
 
@@ -276,6 +276,41 @@ class WhatsAppClient:
         resp = await http.post(self._config.messages_url, json=payload)
         return self._handle_response(resp)
 
+    async def send_text_or_template(
+        self,
+        to: str,
+        body: str,
+        fallback_template: str = "",
+        language_code: str = "en_GB",
+    ) -> dict[str, Any]:
+        """Send a text message, falling back to a template on 131047.
+
+        Error 131047 means the 24-hour customer service window has closed.
+        When ``fallback_template`` is provided, the method automatically
+        retries with that approved utility template instead of raising.
+        """
+        try:
+            return await self.send_text(to, body)
+        except WhatsAppError as exc:
+            if "131047" not in str(exc) or not fallback_template:
+                raise
+            logger.info(
+                "Free-form text blocked (131047) for %s, falling back to template %r",
+                to,
+                fallback_template,
+            )
+            return await self.send_template(to, fallback_template, language_code=language_code)
+
+    # Error codes that must never be retried automatically.
+    _NO_RETRY_CODES: frozenset[int] = frozenset(
+        {
+            131047,  # re-engagement (outside 24h window)
+            131049,  # per-user marketing limit
+            131050,  # user stopped marketing
+            131026,  # undeliverable
+        }
+    )
+
     @staticmethod
     def _handle_response(resp: httpx.Response) -> dict[str, Any]:
         """Parse WhatsApp API response, raising on errors."""
@@ -290,13 +325,17 @@ class WhatsAppClient:
             err = as_dict(data.get("error"))
             msg = err.get("message", f"HTTP {resp.status_code}")
             code = err.get("code", resp.status_code)
-            raise WhatsAppError(f"WhatsApp API error ({code}): {msg}")
+            raise WhatsAppError(f"WhatsApp API error ({code}): {msg}", code=code)
 
         return data
 
 
 class WhatsAppError(Exception):
     """Raised when the WhatsApp Business API returns an error."""
+
+    def __init__(self, message: str, code: int | None = None) -> None:  # noqa: D107
+        super().__init__(message)
+        self.code = code
 
 
 def match_clients_to_whatsapp(

@@ -23,4 +23,4 @@ _transport = parse_http_transport(os.getenv("KAHUNAS_MCP_TRANSPORT", "streamable
 _server = create_server()
 _app = _server.http_app(transport=_transport)
 
-handler = Mangum(_app, lifespan="off")
+handler = Mangum(_app, lifespan="auto")

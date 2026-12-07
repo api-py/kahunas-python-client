@@ -41,8 +41,8 @@ def close_session_stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     for store in opened:
         store.close()
-    for var in (server_module._metrics_var, server_module._sync_var):
-        var.set(None)
+    server_module._metrics_var = None
+    server_module._sync_var = None
 
 
 @pytest.fixture

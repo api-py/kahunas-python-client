@@ -46,4 +46,4 @@ class TestHealthEndpoint:
             response = await client.get("/health")
 
         assert response.status_code == 200
-        assert server_module._client_var.get() is None
+        assert server_module._client_var is None

@@ -130,7 +130,7 @@ class TestWhatsAppConfig:
 
     def test_messages_url(self) -> None:
         config = WhatsAppConfig(phone_number_id="12345")
-        assert config.messages_url == "https://graph.facebook.com/v21.0/12345/messages"
+        assert config.messages_url == "https://graph.facebook.com/v26.0/12345/messages"
 
 
 class TestMatchClientsToWhatsapp:

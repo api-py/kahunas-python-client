@@ -26,6 +26,13 @@ class KahunasConfig(BaseSettings):
     max_retries: int = Field(default=3, description="Max retry attempts for failed requests")
     retry_base_delay: float = Field(default=1.0, description="Base delay between retries (seconds)")
 
+    # MCP server authentication (HTTP transport only)
+    mcp_auth_token: str = Field(
+        default="",
+        repr=False,
+        description="Bearer token for MCP HTTP transport authentication",
+    )
+
     # WhatsApp Business API settings
     whatsapp_token: str = Field(
         default="", repr=False, description="WhatsApp Cloud API access token"
@@ -117,7 +124,7 @@ class KahunasConfig(BaseSettings):
         """Load config from a YAML file, merged with env vars."""
         config_path = Path(path)
         if config_path.exists():
-            with open(config_path) as f:
+            with config_path.open() as f:
                 data = yaml.safe_load(f) or {}
             return cls(**data)
         return cls()

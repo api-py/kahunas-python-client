@@ -463,9 +463,7 @@ def parse_appointment_time_range(
 
     if label in ("rest_of_week", "this_week", "rest_of_calendar_week"):
         # Rest of the current ISO calendar week (Mon-Sun)
-        days_until_sunday = 6 - now.weekday()
-        if days_until_sunday < 0:
-            days_until_sunday = 0
+        days_until_sunday = max(6 - now.weekday(), 0)
         week_end = (now + timedelta(days=days_until_sunday)).replace(
             hour=23, minute=59, second=59, microsecond=0
         )

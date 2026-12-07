@@ -74,15 +74,15 @@ def server(config: KahunasConfig, fake_client: MagicMock, tmp_path: Any, monkeyp
     monkeypatch.setenv("KAHUNAS_METRICS_DB", str(tmp_path / "metrics.db"))
     monkeypatch.setenv("KAHUNAS_SYNC_DB", str(tmp_path / "sync.db"))
     monkeypatch.setenv("KAHUNAS_OUTPUT_DIR", str(tmp_path / "output"))
-    server_module._metrics_var.set(None)
-    server_module._sync_var.set(None)
+    server_module._metrics_var = None
+    server_module._sync_var = None
 
     instance = create_server(config)
-    token = server_module._client_var.set(fake_client)
-    export_token = server_module._export_var.set(MagicMock())
+    server_module._client_var = fake_client
+    server_module._export_var = MagicMock()
     yield instance
-    server_module._client_var.reset(token)
-    server_module._export_var.reset(export_token)
+    server_module._client_var = None
+    server_module._export_var = None
 
 
 async def call(server: Any, name: str, **kwargs: Any) -> Any:
@@ -255,7 +255,7 @@ class TestExportTools:
     async def test_export_client_data(self, server: Any, tmp_path: Any) -> None:
         export = MagicMock()
         export.export_client = AsyncMock(return_value=tmp_path / "Jane Smith")
-        server_module._export_var.set(export)
+        server_module._export_var = export
         payload = await call(server, "export_client_data", client_uuid="c1")
         assert "Jane Smith" in json.dumps(payload)
         export.export_client.assert_awaited()
@@ -263,21 +263,21 @@ class TestExportTools:
     async def test_export_all_clients(self, server: Any, tmp_path: Any) -> None:
         export = MagicMock()
         export.export_all_clients = AsyncMock(return_value=tmp_path / "all")
-        server_module._export_var.set(export)
+        server_module._export_var = export
         await call(server, "export_all_clients")
         export.export_all_clients.assert_awaited()
 
     async def test_export_exercises(self, server: Any, tmp_path: Any) -> None:
         export = MagicMock()
         export.export_exercise_library = AsyncMock(return_value=tmp_path / "lib.xlsx")
-        server_module._export_var.set(export)
+        server_module._export_var = export
         await call(server, "export_exercises")
         export.export_exercise_library.assert_awaited()
 
     async def test_export_workout_programs(self, server: Any, tmp_path: Any) -> None:
         export = MagicMock()
         export.export_workout_programs = AsyncMock(return_value=tmp_path / "programs")
-        server_module._export_var.set(export)
+        server_module._export_var = export
         await call(server, "export_workout_programs")
         export.export_workout_programs.assert_awaited()
 
