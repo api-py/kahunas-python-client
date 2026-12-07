@@ -285,7 +285,7 @@ def _build_auth(cfg: KahunasConfig) -> Any:
     try:
         from fastmcp.server.auth import BearerAuthProvider
 
-        return BearerAuthProvider(token=token)
+        return BearerAuthProvider(token=token)  # type: ignore[operator]
     except ImportError:
         pass
 
@@ -295,13 +295,15 @@ def _build_auth(cfg: KahunasConfig) -> Any:
     class _TokenMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Any, call_next: Any) -> Response:
             if request.url.path == "/health":
-                return await call_next(request)
-            auth = request.headers.get("authorization", "")
-            if not auth.startswith("Bearer "):
+                resp: Response = await call_next(request)
+                return resp
+            auth_header = request.headers.get("authorization", "")
+            if not auth_header.startswith("Bearer "):
                 return Response("Unauthorized", status_code=401)
-            if not hmac.compare_digest(auth[7:], token):
+            if not hmac.compare_digest(auth_header[7:], token):
                 return Response("Forbidden", status_code=403)
-            return await call_next(request)
+            result: Response = await call_next(request)
+            return result
 
     return _TokenMiddleware
 
