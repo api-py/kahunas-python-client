@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -31,6 +32,14 @@ from .models import (
     ExerciseListData,
     WorkoutProgramDetailData,
     WorkoutProgramListData,
+)
+
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+_POOL_LIMITS = httpx.Limits(
+    max_connections=20,
+    max_keepalive_connections=10,
+    keepalive_expiry=30,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,17 +74,26 @@ class KahunasClient:
         self._session: AuthSession | None = None
         self._http: httpx.AsyncClient | None = None
         self._web_http: httpx.AsyncClient | None = None
+        self._refresh_lock = asyncio.Lock()
 
     async def __aenter__(self) -> KahunasClient:
         """Open the HTTP clients and authenticate if credentials are available."""
+        timeout = httpx.Timeout(
+            connect=10.0,
+            read=self._config.timeout,
+            write=self._config.timeout,
+            pool=5.0,
+        )
         self._http = httpx.AsyncClient(
             base_url=self._config.api_base_url,
-            timeout=self._config.timeout,
+            timeout=timeout,
+            limits=_POOL_LIMITS,
             headers={"Accept": "application/json"},
         )
         self._web_http = httpx.AsyncClient(
             base_url=self._config.web_base_url,
-            timeout=self._config.timeout,
+            timeout=timeout,
+            limits=_POOL_LIMITS,
             headers={"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"},
         )
         if self._config.auth_token:
@@ -223,11 +241,12 @@ class KahunasClient:
             )
         data: dict[str, Any] = raw
 
-        # Handle token expiration with automatic re-auth
         if data.get("token_expired") and not data.get("updated_token"):
             if self._config.email and self._config.password:
-                logger.info("Token expired, re-authenticating...")
-                await self.authenticate()
+                async with self._refresh_lock:
+                    if data.get("token_expired"):
+                        logger.info("Token expired, re-authenticating...")
+                        await self.authenticate()
                 raise TokenExpiredError("Token expired and was refreshed — retry the request")
             raise TokenExpiredError("Token expired. Provide credentials for auto re-auth.")
 
@@ -249,14 +268,6 @@ class KahunasClient:
 
         return data
 
-    @retry(
-        retry=retry_if_exception_type(
-            (RateLimitError, ServerError, TokenExpiredError, httpx.ConnectError)
-        ),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        reraise=True,
-    )
     async def _api_request(
         self,
         method: str,
@@ -264,16 +275,42 @@ class KahunasClient:
         params: dict[str, Any] | None = None,
         json_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Make an authenticated request to the REST API."""
+        """Make an authenticated request to the REST API.
+
+        Retries are limited to idempotent methods (GET, HEAD, PUT, DELETE)
+        plus TokenExpiredError (which is safe to retry after a refresh).
+        POST is never retried for transient failures to avoid duplicate
+        side effects.
+        """
         if not self._http:
             raise KahunasError("Client not initialized")
-        try:
-            resp = await self._http.request(
-                method, f"/{path}", params=params, json=json_data, headers=self._api_headers()
-            )
-        except httpx.TimeoutException as exc:
-            raise ServerError(f"Request timed out: {method} {path}") from exc
-        return await self._handle_response(resp)
+        upper = method.upper()
+        last_exc: Exception | None = None
+        attempts = self._config.max_retries if upper in _IDEMPOTENT_METHODS else 1
+        for attempt in range(attempts):
+            try:
+                resp = await self._http.request(
+                    method,
+                    f"/{path}",
+                    params=params,
+                    json=json_data,
+                    headers=self._api_headers(),
+                )
+                return await self._handle_response(resp)
+            except TokenExpiredError:
+                if attempt < self._config.max_retries - 1:
+                    continue
+                raise
+            except (RateLimitError, ServerError, httpx.ConnectError) as exc:
+                last_exc = exc
+                if attempt < attempts - 1:
+                    delay = self._config.retry_base_delay * (2**attempt)
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+            except httpx.TimeoutException as exc:
+                raise ServerError(f"Request timed out: {method} {path}") from exc
+        raise last_exc  # type: ignore[misc]
 
     @retry(
         retry=retry_if_exception_type((RateLimitError, ServerError, httpx.ConnectError)),

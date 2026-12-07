@@ -18,22 +18,19 @@ class TestTransportSets:
     """The exported literal sets stay in step with FastMCP."""
 
     def test_all_transports_listed(self) -> None:
-        assert set(TRANSPORTS) == {"stdio", "http", "sse", "streamable-http"}
+        assert set(TRANSPORTS) == {"stdio", "http", "streamable-http"}
 
     def test_http_transports_exclude_stdio(self) -> None:
-        assert set(HTTP_TRANSPORTS) == {"http", "sse", "streamable-http"}
+        assert set(HTTP_TRANSPORTS) == {"http", "streamable-http"}
         assert "stdio" not in HTTP_TRANSPORTS
 
-    def test_matches_the_transports_fastmcp_accepts(self) -> None:
-        """Our literal set is a copy of FastMCP's, so it can drift on upgrade.
-
-        Catching that here fails the build on a FastMCP release that adds or
-        removes a transport, rather than letting a valid transport be
-        rejected at the process boundary.
+    def test_is_a_subset_of_fastmcp_transports(self) -> None:
+        """Our set omits deprecated transports (SSE) but must not list
+        anything FastMCP no longer supports.
         """
         from fastmcp.server.server import Transport as FastMCPTransport
 
-        assert set(TRANSPORTS) == set(get_args(FastMCPTransport))
+        assert set(TRANSPORTS) <= set(get_args(FastMCPTransport))
 
     @pytest.mark.parametrize("name", HTTP_TRANSPORTS)
     def test_every_http_transport_really_builds_an_app(self, name: str) -> None:
@@ -59,7 +56,9 @@ class TestParseTransport:
     def test_accepts_every_known_transport(self, name: str) -> None:
         assert parse_transport(name) == name
 
-    @pytest.mark.parametrize(("raw", "expected"), [("  HTTP ", "http"), ("SSE", "sse")])
+    @pytest.mark.parametrize(
+        ("raw", "expected"), [("  HTTP ", "http"), ("Streamable-HTTP", "streamable-http")]
+    )
     def test_normalises_case_and_whitespace(self, raw: str, expected: str) -> None:
         assert parse_transport(raw) == expected
 

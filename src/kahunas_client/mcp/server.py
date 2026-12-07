@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextvars
+import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -59,6 +60,9 @@ _MEDIA_EXTENSIONS = {
 }
 
 
+_ALLOWED_MEDIA_HOSTS: frozenset[str] = frozenset()
+
+
 def _is_downloadable_url(url: str) -> bool:
     """Return whether ``url`` is an absolute HTTP(S) URL with a host.
 
@@ -70,6 +74,22 @@ def _is_downloadable_url(url: str) -> bool:
     except ValueError:
         return False
     return parsed.scheme in _ALLOWED_MEDIA_SCHEMES and bool(parsed.netloc)
+
+
+def _is_global_ip(addr_str: str) -> bool:
+    """Return True only if ``addr_str`` is a globally routable IP address.
+
+    Rejects loopback, private, link-local (including cloud metadata
+    169.254.169.254 and fd00:ec2::254), multicast, reserved, and
+    IPv4-mapped IPv6 addresses.
+    """
+    try:
+        addr = ipaddress.ip_address(addr_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        return False
+    return addr.is_global
 
 
 async def _download_bounded(http: httpx.AsyncClient, url: str) -> tuple[bytes, str] | None:
@@ -143,22 +163,14 @@ def _media_extension(content_type: str, default: str = ".jpg") -> str:
     return _MEDIA_EXTENSIONS.get(base, default)
 
 
-# Session-isolated state using contextvars so each HTTP session gets its own
-# KahunasClient, ExportManager, and MetricsStore instance.  For stdio
-# transport (single session) the context variables behave identically to
-# plain globals.
-_client_var: contextvars.ContextVar[KahunasClient | None] = contextvars.ContextVar(
-    "_client_var", default=None
-)
-_export_var: contextvars.ContextVar[ExportManager | None] = contextvars.ContextVar(
-    "_export_var", default=None
-)
-_metrics_var: contextvars.ContextVar[MetricsStore | None] = contextvars.ContextVar(
-    "_metrics_var", default=None
-)
-_sync_var: contextvars.ContextVar[SyncStore | None] = contextvars.ContextVar(
-    "_sync_var", default=None
-)
+# Process-scoped state.  On the 2026-07-28 MCP protocol every HTTP request
+# runs in a fresh connection — ContextVars set in one tool call do not reach
+# the next.  Module-level state is correct for stdio (one process per user)
+# and for a single-tenant HTTP deployment behind authentication.
+_client_var: KahunasClient | None = None
+_export_var: ExportManager | None = None
+_metrics_var: MetricsStore | None = None
+_sync_var: SyncStore | None = None
 
 # Constants to avoid string duplication (SonarQube S1192)
 _CALENDAR_EVENTS_PATH = "/coach/getCalendarEvents"
@@ -166,33 +178,31 @@ _CALENDAR_FETCH_ERROR = "Could not fetch calendar events"
 
 
 def _get_client() -> KahunasClient:
-    client = _client_var.get()
-    if client is None:
+    global _client_var  # noqa: PLW0602
+    if _client_var is None:
         raise RuntimeError("Kahunas client not initialized — call login() first")
-    return client
+    return _client_var
 
 
 def _get_export() -> ExportManager:
-    export = _export_var.get()
-    if export is None:
+    global _export_var  # noqa: PLW0602
+    if _export_var is None:
         raise RuntimeError("Export manager not initialized — call login() first")
-    return export
+    return _export_var
 
 
 def _get_metrics() -> MetricsStore:
-    store = _metrics_var.get()
-    if store is None:
-        store = MetricsStore()
-        _metrics_var.set(store)
-    return store
+    global _metrics_var
+    if _metrics_var is None:
+        _metrics_var = MetricsStore()
+    return _metrics_var
 
 
 def _get_sync() -> SyncStore:
-    store = _sync_var.get()
-    if store is None:
-        store = SyncStore()
-        _sync_var.set(store)
-    return store
+    global _sync_var
+    if _sync_var is None:
+        _sync_var = SyncStore()
+    return _sync_var
 
 
 def _web_payload(resp: httpx.Response, tool: str) -> str:
@@ -267,16 +277,53 @@ def _strip_empty(obj: Any) -> Any:
     return obj
 
 
+def _build_auth(cfg: KahunasConfig) -> Any:
+    """Return a bearer-token verifier when a token is configured, else None."""
+    token = cfg.mcp_auth_token
+    if not token:
+        return None
+    try:
+        from fastmcp.server.auth import BearerAuthProvider
+
+        return BearerAuthProvider(token=token)
+    except ImportError:
+        pass
+
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import Response
+
+    class _TokenMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Any, call_next: Any) -> Response:
+            if request.url.path == "/health":
+                return await call_next(request)
+            auth = request.headers.get("authorization", "")
+            if not auth.startswith("Bearer "):
+                return Response("Unauthorized", status_code=401)
+            if not hmac.compare_digest(auth[7:], token):
+                return Response("Forbidden", status_code=403)
+            return await call_next(request)
+
+    return _TokenMiddleware
+
+
 def create_server(config: KahunasConfig | None = None) -> FastMCP:
     """Create and configure the MCP server with all Kahunas tools."""
-    mcp = FastMCP(
-        "kahunas",
-        instructions=(
+    cfg = config or KahunasConfig.from_env()
+    auth = _build_auth(cfg)
+
+    kwargs: dict[str, Any] = {
+        "name": "kahunas",
+        "instructions": (
             "Kahunas fitness coaching platform — manage clients, "
             "workouts, exercises, check-ins, charts, WhatsApp messaging, "
             "and calendar sync (Google Calendar / Apple iCal)."
         ),
-    )
+        "mask_error_details": True,
+    }
+    if auth is not None and not callable(auth):
+        kwargs["auth"] = auth
+
+    mcp = FastMCP(**kwargs)
 
     # ── Operational endpoints ──
 
@@ -301,18 +348,16 @@ def create_server(config: KahunasConfig | None = None) -> FastMCP:
     @mcp.tool()
     async def login() -> str:
         """Authenticate with Kahunas. Call this first before using other tools."""
+        global _client_var, _export_var
         cfg = config or KahunasConfig.from_env()
 
-        # A second login previously replaced the client without closing the
-        # first, leaking its connection pool for the life of the process.
-        previous = _client_var.get()
-        if previous is not None:
+        if _client_var is not None:
             try:
-                await previous.__aexit__(None, None, None)
+                await _client_var.__aexit__(None, None, None)
             except Exception as exc:
                 logger.warning("Closing the previous Kahunas session failed: %s", exc)
-            _client_var.set(None)
-            _export_var.set(None)
+            _client_var = None
+            _export_var = None
 
         client = KahunasClient(cfg)
         try:
@@ -320,8 +365,8 @@ def create_server(config: KahunasConfig | None = None) -> FastMCP:
         except Exception:
             await client.__aexit__(None, None, None)
             raise
-        _client_var.set(client)
-        _export_var.set(ExportManager(client))
+        _client_var = client
+        _export_var = ExportManager(client)
         return _compact(
             {
                 "status": "authenticated",
@@ -333,19 +378,17 @@ def create_server(config: KahunasConfig | None = None) -> FastMCP:
     @mcp.tool()
     async def logout() -> str:
         """Close the Kahunas session."""
-        client = _client_var.get()
-        if client:
-            await client.__aexit__(None, None, None)
-            _client_var.set(None)
-            _export_var.set(None)
-        store = _metrics_var.get()
-        if store:
-            store.close()
-            _metrics_var.set(None)
-        sync = _sync_var.get()
-        if sync:
-            sync.close()
-            _sync_var.set(None)
+        global _client_var, _export_var, _metrics_var, _sync_var
+        if _client_var is not None:
+            await _client_var.__aexit__(None, None, None)
+            _client_var = None
+            _export_var = None
+        if _metrics_var is not None:
+            _metrics_var.close()
+            _metrics_var = None
+        if _sync_var is not None:
+            _sync_var.close()
+            _sync_var = None
         return '{"status":"logged_out"}'
 
     # ── Workout Programs ──
@@ -2273,11 +2316,11 @@ def create_server(config: KahunasConfig | None = None) -> FastMCP:
         """
         client = _get_client()
         if db_path:
-            old_sync = _sync_var.get()
-            if old_sync is not None:
-                old_sync.close()
-            sync = SyncStore(db_path)
-            _sync_var.set(sync)
+            global _sync_var
+            if _sync_var is not None:
+                _sync_var.close()
+            _sync_var = SyncStore(db_path)
+            sync = _sync_var
         else:
             sync = _get_sync()
 
@@ -2409,11 +2452,11 @@ def create_server(config: KahunasConfig | None = None) -> FastMCP:
         """
         client = _get_client()
         if db_path:
-            old_sync = _sync_var.get()
-            if old_sync is not None:
-                old_sync.close()
-            sync = SyncStore(db_path)
-            _sync_var.set(sync)
+            global _sync_var
+            if _sync_var is not None:
+                _sync_var.close()
+            _sync_var = SyncStore(db_path)
+            sync = _sync_var
         else:
             sync = _get_sync()
 

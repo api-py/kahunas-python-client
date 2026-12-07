@@ -47,10 +47,10 @@ class TestTransportSelection:
     def test_argv_overrides_the_environment(
         self, fake_server: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(sys, "argv", ["kahunas-mcp", "sse"])
+        monkeypatch.setattr(sys, "argv", ["kahunas-mcp", "streamable-http"])
         monkeypatch.setenv("KAHUNAS_MCP_TRANSPORT", "stdio")
         entry.main()
-        assert fake_server.run.call_args.kwargs["transport"] == "sse"
+        assert fake_server.run.call_args.kwargs["transport"] == "streamable-http"
 
     def test_unknown_transport_exits_with_a_named_reason(
         self, fake_server: MagicMock, monkeypatch: pytest.MonkeyPatch

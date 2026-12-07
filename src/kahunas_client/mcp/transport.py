@@ -22,10 +22,10 @@ __all__ = [
     "parse_transport",
 ]
 
-Transport = Literal["stdio", "http", "sse", "streamable-http"]
-"""Every transport FastMCP can serve."""
+Transport = Literal["stdio", "http", "streamable-http"]
+"""Every transport FastMCP can serve.  SSE is deprecated by MCP 2026-07-28."""
 
-HttpTransport = Literal["http", "sse", "streamable-http"]
+HttpTransport = Literal["http", "streamable-http"]
 """The subset of transports that expose an ASGI application."""
 
 TRANSPORTS: Final[tuple[Transport, ...]] = get_args(Transport)

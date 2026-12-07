@@ -144,11 +144,22 @@ class MetricsStore:
             if self._conn is None:
                 conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
                 conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA secure_delete=ON")
                 conn.executescript(_SCHEMA)
-                # The store holds client measurements, so keep it owner only.
+                self._run_migrations(conn)
                 restrict_db_permissions(self._db_path)
                 self._conn = conn
             return self._conn
+
+    @staticmethod
+    def _run_migrations(conn: sqlite3.Connection) -> None:
+        """Apply schema migrations tracked by user_version."""
+        (version,) = conn.execute("PRAGMA user_version").fetchone()
+        if version < 1:
+            conn.execute("PRAGMA user_version = 1")
 
     def close(self) -> None:
         """Close the database connection.

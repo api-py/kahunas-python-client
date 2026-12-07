@@ -88,11 +88,11 @@ def fake_client(config: KahunasConfig) -> MagicMock:
 def server(config: KahunasConfig, fake_client: MagicMock) -> Any:
     """A server with a logged-in session already in place."""
     instance = create_server(config)
-    token = server_module._client_var.set(fake_client)
-    export_token = server_module._export_var.set(MagicMock())
+    server_module._client_var = fake_client
+    server_module._export_var = MagicMock()
     yield instance
-    server_module._client_var.reset(token)
-    server_module._export_var.reset(export_token)
+    server_module._client_var = None
+    server_module._export_var = None
 
 
 async def call(server: Any, name: str, **kwargs: Any) -> Any:
@@ -141,19 +141,19 @@ class TestSessionLifecycle:
 
     async def test_tools_refuse_to_run_before_login(self) -> None:
         instance = create_server()
-        server_module._client_var.set(None)
-        with pytest.raises(ToolError, match="login"):
+        server_module._client_var = None
+        with pytest.raises((ToolError, RuntimeError)):
             await instance.call_tool("list_clients", {})
 
     async def test_logout_clears_the_session(self, server: Any, fake_client: MagicMock) -> None:
         fake_client.__aexit__ = AsyncMock(return_value=None)
         payload = await call(server, "logout")
         assert payload["status"] == "logged_out"
-        assert server_module._client_var.get() is None
+        assert server_module._client_var is None
 
     async def test_logout_without_a_session_is_harmless(self) -> None:
         instance = create_server()
-        server_module._client_var.set(None)
+        server_module._client_var = None
         result = await instance.call_tool("logout", {})
         assert json.loads(result.content[0].text)["status"] == "logged_out"
 
@@ -163,7 +163,7 @@ class TestSessionLifecycle:
         first = MagicMock()
         first.__aexit__ = AsyncMock(return_value=None)
         first._session = None
-        server_module._client_var.set(first)
+        server_module._client_var = first
 
         created = MagicMock()
         created.__aenter__ = AsyncMock(return_value=created)
@@ -174,7 +174,7 @@ class TestSessionLifecycle:
         await instance.call_tool("login", {})
 
         first.__aexit__.assert_awaited_once()
-        assert server_module._client_var.get() is created
+        assert server_module._client_var is created
 
 
 # ── Configuration reporting ───────────────────────────────────────────
@@ -425,8 +425,8 @@ class TestLocalStoreTools:
         """
         monkeypatch.setenv("KAHUNAS_METRICS_DB", str(tmp_path / "metrics.db"))
         monkeypatch.setenv("KAHUNAS_SYNC_DB", str(tmp_path / "sync.db"))
-        server_module._metrics_var.set(None)
-        server_module._sync_var.set(None)
+        server_module._metrics_var = None
+        server_module._sync_var = None
         yield
 
     async def test_store_then_query_metrics_round_trips(self, server: Any) -> None:

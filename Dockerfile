@@ -25,7 +25,7 @@
 # For AWS Lambda, it uses the Lambda Runtime Interface Client (RIC) on port 8080.
 
 # ── Stage 1: Build ──
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim-trixie AS builder
 
 WORKDIR /build
 
@@ -54,23 +54,22 @@ RUN uv export --locked --no-dev --extra lambda --no-emit-project \
     && rm /tmp/requirements.txt
 
 # ── Stage 2: Runtime ──
-FROM python:3.12-slim AS runtime
+FROM python:3.14-slim-trixie AS runtime
 
-# System deps for matplotlib (non-interactive backend)
+# System deps for matplotlib (non-interactive backend) — no curl in runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libfreetype6 \
         libpng16-16 \
         libjpeg62-turbo \
-        curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy installed packages from builder
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=builder /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.14/site-packages
 COPY --from=builder /usr/local/bin/kahunas* /usr/local/bin/
 
-# Non-root user for security
-RUN useradd -m -r kahunas
+# Non-root user with fixed UID/GID for reproducible builds
+RUN groupadd -g 10001 kahunas && useradd -u 10001 -g 10001 -m -r kahunas
 USER kahunas
 WORKDIR /home/kahunas
 
@@ -92,7 +91,7 @@ EXPOSE 8000
 # the HTTP transports; it reports process liveness only and makes no call
 # to the Kahunas API, so an upstream outage does not restart the container.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://localhost:8000/health || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
 
 # Entry point — supports both HTTP and Lambda modes
 COPY --chown=kahunas:kahunas docker-entrypoint.sh /home/kahunas/

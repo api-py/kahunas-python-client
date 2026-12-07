@@ -183,7 +183,7 @@ def _now() -> str:
 
 
 def _to_float(val: Any) -> float | None:
-    if val is None or val == "" or val == "N/A":
+    if val is None or val in ("", "N/A"):
         return None
     try:
         return float(val)
@@ -253,7 +253,9 @@ class SyncStore:
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA secure_delete=ON")
         self._init_schema()
         # Applied after the schema is written, so the WAL and shared memory
         # files SQLite creates alongside the database are covered too.
